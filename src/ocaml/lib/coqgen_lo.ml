@@ -1,6 +1,34 @@
 open Hifirrtl_lang
 open Ast
 let seq xs = "[:: " ^ String.concat "; " xs ^ "]"
+(* Bound the depth of each list literal, and compose named chunks with a
+   balanced append tree.  A single literal with tens of thousands of conses
+   overflows the Coq elaborator stack even though its elements are named. *)
+let list_chunk_size = 128
+let chunks xs =
+ let rec split n taken rest = match n,rest with
+ | 0,_ | _,[] -> List.rev taken,rest
+ | n,x::tl -> split (n-1) (x::taken) tl in
+ let rec collect result rest = match rest with
+ | [] -> List.rev result
+ | _ -> let chunk,tl = split list_chunk_size [] rest in collect (chunk::result) tl in
+ collect [] xs
+let balanced_append names =
+ let a = Array.of_list names in
+ let rec tree start length = match length with
+ | 0 -> "[::]"
+ | 1 -> a.(start)
+ | _ -> let left = length / 2 in
+   "(" ^ tree start left ^ " ++ " ^ tree (start+left) (length-left) ^ ")" in
+ tree 0 (Array.length a)
+let sequence_definition name typ terms =
+ let blocks = List.mapi (fun i block ->
+   let block_name = Printf.sprintf "%s_chunk_%d" name i in
+   block_name,Printf.sprintf "Definition %s : seq (%s VarOrder.T) := %s.\n"
+     block_name typ (seq block)) (chunks terms) in
+ String.concat "" (List.map snd blocks) ^
+ Printf.sprintf "Definition %s : seq (%s VarOrder.T) := %s.\n\n"
+   name typ (balanced_append (List.map fst blocks))
 let ctor n xs = "(@" ^ n ^ " VarOrder.T " ^ String.concat " " xs ^ ")"
 let ground = function
  | Gtyp (Fuint w) when w > 0 -> Printf.sprintf "(Fuint %d)" w
@@ -9,11 +37,11 @@ let ground = function
  | _ -> failwith "low FIRRTL requires explicit ground types"
 let rec path = function Eid x -> x | Esubfield(r,f) -> path r ^ "." ^ f
  | _ -> failwith "array reference is not low FIRRTL"
-let emit_file oc (Fcircuit(top,mods)) =
+let emit_file_with_identifiers ?(formal=false) oc (Fcircuit(top,mods)) =
  let verification = ref [] in
  let ids = Hashtbl.create 100 in
- let id s = match Hashtbl.find_opt ids s with Some n -> "(N.of_nat " ^ string_of_int n ^ ")"
-   | None -> let n=Hashtbl.length ids in Hashtbl.add ids s n; "(N.of_nat " ^ string_of_int n ^ ")" in
+ let id s = match Hashtbl.find_opt ids s with Some n -> "(" ^ string_of_int n ^ "%num)"
+   | None -> let n=Hashtbl.length ids in Hashtbl.add ids s n; "(" ^ string_of_int n ^ "%num)" in
  let modname = function FInmod(n,_,_) | FExmod(n,_,_) -> n in
  List.iter (fun m -> ignore(id ("module:"^modname m))) mods;
  let module_defs = List.mapi (fun idx m ->
@@ -67,12 +95,13 @@ let emit_file oc (Fcircuit(top,mods)) =
  let port_defs, port_names = definitions "port" "fport" port_terms in
  let stmt_defs, stmt_names = definitions "stmt" "fstmt" statements in
  port_defs ^
- Printf.sprintf "Definition %s_ports : seq (fport VarOrder.T) := %s.\n\n" base (seq port_names) ^
+ sequence_definition (base ^ "_ports") "fport" port_names ^
  stmt_defs ^
- Printf.sprintf "Definition %s_stmts : seq (fstmt VarOrder.T) := %s.\n\n" base (seq stmt_names) ^
+ sequence_definition (base ^ "_stmts") "fstmt" stmt_names ^
  Printf.sprintf "Definition %s : fmodule VarOrder.T := %s.\n\n" base
    (ctor kind [id("module:"^name); base ^ "_ports"; base ^ "_stmts"])) mods in
  output_string oc "From Coq Require Import ZArith.\nFrom mathcomp Require Import ssreflect ssrbool ssrnat eqtype seq.\nFrom simplssrlib Require Import Var.\nFrom firrtl Require Import Env_with_implicit_widths Firrtl_with_implicit_widths LoCircuit LoVerification.\n";
+ if formal then output_string oc "From firrtl Require Import LoFormalExpr LoFormalCircuit LoFormalVerification.\n";
  List.iter (output_string oc) module_defs;
  Printf.fprintf oc "Definition generated_lo_circuit : fcircuit VarOrder.T := %s.\n" (ctor "Fcircuit" [id("module:"^top);seq(List.mapi(fun i _->"lo_module_"^string_of_int i) mods)])
 ;
@@ -83,12 +112,29 @@ let emit_file oc (Fcircuit(top,mods)) =
    let escaped = String.concat "_" (String.split_on_char ' ' label) in
    let safe = String.map (fun c -> match c with 'a'..'z'|'A'..'Z'|'0'..'9'|'_' -> c | _ -> '_') escaped in
    let n = Printf.sprintf "lo_%s_%s_%d" kind safe i in
-   Printf.fprintf oc "Definition %s (states : LoCircuit.circuit_state) : Prop := LoVerification.all_instances generated_lo_circuit %s lo_%s_%d_enable lo_%s_%d_predicate states.\n" n mid kind i kind i;
+   if formal then
+     Printf.fprintf oc "Definition %s (choices : LoFormalExpr.invalid_choices) (phase : LoFormalExpr.formal_phase) (states : LoCircuit.circuit_state) : Prop := LoFormalVerification.all_instances generated_lo_circuit %s %d choices phase lo_%s_%d_enable lo_%s_%d_predicate states.\n" n mid i kind i kind i
+   else
+     Printf.fprintf oc "Definition %s (states : LoCircuit.circuit_state) : Prop := LoVerification.all_instances generated_lo_circuit %s lo_%s_%d_enable lo_%s_%d_predicate states.\n" n mid kind i kind i;
    kind,n) (List.rev !verification) in
- let assumes = List.filter_map (fun (kind,n) -> if kind="assume" then Some(n ^ " states") else None) props in
- Printf.fprintf oc "Definition lo_all_assumptions (states : LoCircuit.circuit_state) : Prop := %s.\n"
-   (match assumes with []->"True" | _ -> String.concat " /\\ " assumes);
- output_string oc "Definition generated_lo_run := LoCircuit.run_circuit generated_lo_circuit.\n";
- output_string oc "Definition lo_assumptions_along inputs : Prop := LoVerification.assumptions_along generated_lo_circuit inputs lo_all_assumptions.\n";
- List.iter (fun (kind,n) -> if kind="assert" then
-   Printf.fprintf oc "Lemma %s_valid : forall inputs result, generated_lo_run inputs = Some result -> lo_assumptions_along inputs -> %s (LoCircuit.final_state result).\nAdmitted.\n" n n) props
+ if formal then begin
+   let assumes = List.filter_map (fun (kind,n) -> if kind="assume" then Some(n ^ " choices phase states") else None) props in
+   Printf.fprintf oc "Definition lo_all_assumptions (choices : LoFormalExpr.invalid_choices) (phase : LoFormalExpr.formal_phase) (states : LoCircuit.circuit_state) : Prop := %s.\n"
+     (match assumes with []->"True" | _ -> String.concat " /\\ " assumes);
+   output_string oc "Definition generated_lo_run choices := LoFormalCircuit.run_circuit choices generated_lo_circuit.\n";
+   output_string oc "Definition lo_assumptions_along choices inputs : Prop := LoFormalVerification.assumptions_along generated_lo_circuit choices inputs (lo_all_assumptions choices).\n";
+   List.iter (fun (kind,n) -> if kind="assert" then
+     Printf.fprintf oc "Lemma %s_valid : forall choices inputs result, generated_lo_run choices inputs = Some result -> lo_assumptions_along choices inputs -> %s choices (LoFormalCircuit.observation_phase inputs) (LoCircuit.final_state result).\nAdmitted.\n" n n) props
+ end else begin
+   let assumes = List.filter_map (fun (kind,n) -> if kind="assume" then Some(n ^ " states") else None) props in
+   Printf.fprintf oc "Definition lo_all_assumptions (states : LoCircuit.circuit_state) : Prop := %s.\n"
+     (match assumes with []->"True" | _ -> String.concat " /\\ " assumes);
+   output_string oc "Definition generated_lo_run := LoCircuit.run_circuit generated_lo_circuit.\n";
+   output_string oc "Definition lo_assumptions_along inputs : Prop := LoVerification.assumptions_along generated_lo_circuit inputs lo_all_assumptions.\n";
+   List.iter (fun (kind,n) -> if kind="assert" then
+     Printf.fprintf oc "Lemma %s_valid : forall inputs result, generated_lo_run inputs = Some result -> lo_assumptions_along inputs -> %s (LoCircuit.final_state result).\nAdmitted.\n" n n) props
+ end;
+ Hashtbl.fold (fun name identifier result -> (identifier,name)::result) ids []
+ |> List.sort (fun (a,_) (b,_) -> Int.compare a b)
+
+let emit_file ?(formal=false) oc ast = ignore (emit_file_with_identifiers ~formal oc ast)

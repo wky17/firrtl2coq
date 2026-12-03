@@ -132,7 +132,13 @@ Definition supported (st : stmt) := match st with
   | Swire _ t => explicit t | Sreg r => explicit (type r)
   | Smem m => explicit (data_type m) && (0 < depth m) &&
       (read_latency m <= 1) && (write_latency m == 1) &&
-      match read_write m with old => true | _ => false end
+      (* Zero-latency reads select current memory, not a clocked read operation;
+         undefined RUW therefore adds no collision choice at this boundary. *)
+      match read_write m with
+      | old => true
+      | undefined => read_latency m == 0
+      | new => false
+      end
   | _ => false end.
 Definition drivers (st : stmt) := match st with
   | Snode v _ | Sfcnct v _ | Sinvalid v => [::v]
@@ -151,6 +157,16 @@ Definition type_env ps ss := List.fold_left (fun te st =>
   | _ => L.upd_typenv_fstmt st te Store.empty end)
   ss (L.upd_typenv_fports ps (TE.empty _)).
 
+(* Lowering represents an unreset register by reset => (UInt<1>(0), reg).
+   Its inactive self-reference is not a reset value to evaluate.  Keep the
+   existing forced-reset initialization policy for all other declarations. *)
+Definition initialization_reset (r : freg VarOrder.T) : rst VarOrder.T :=
+  match reset r with
+  | Rst (Econst (Fuint 1) [::false]) (Eref v) =>
+      if v == rid r then @NRst VarOrder.T else reset r
+  | _ => reset r
+  end.
+
 Fixpoint initialize_regs ss initial te s rs : option (Store.t * Store.t) :=
   match ss with
   | [::] => Some (s, rs)
@@ -158,7 +174,7 @@ Fixpoint initialize_regs ss initial te s rs : option (Store.t * Store.t) :=
       let ov := match initial with
       | Some previous =>
           let held := Store.acc (rid r) (next_registers previous) in
-          match reset r with
+          match initialization_reset r with
           | NRst => Some held
           | Rst cond e =>
               if ready cond (map fst (TE.elements te)) && ready e (map fst (TE.elements te)) then
@@ -167,7 +183,7 @@ Fixpoint initialize_regs ss initial te s rs : option (Store.t * Store.t) :=
                 | Fuint 1 => Some held
                 | _ => None end
               else None end
-      | None => match reset r with
+      | None => match initialization_reset r with
           | NRst => Some (zeros_of (type r))
           | Rst cond e => if ready e (map fst (TE.elements te)) && ready cond (map fst (TE.elements te)) &&
               match L.type_of_fexpr cond te with Fuint 1 | Fasyncreset => true | _ => false end
