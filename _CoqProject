@@ -36,5 +36,13 @@ src/InvalidIterationChecks.v
 src/LoCircuit.v
 src/Extract.v
 src/LoVerification.v
+src/TestLoInactiveReset.v
+src/TestLoCombinationalUndefined.v
+src/LoFormalExpr.v
+src/TestLoFormalExpr.v
+src/LoFormalCircuit.v
+src/TestLoFormalCircuit.v
+src/LoFormalExecutionFacts.v
+src/LoFormalVerification.v
 
 src/TypeEqualityChecks.v
