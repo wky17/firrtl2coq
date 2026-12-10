@@ -244,8 +244,8 @@ Fixpoint writes (ps : seq (fwriter_port VarOrder.T)) (m : fmem VarOrder.T) (s : 
   match ps with
   | [::] => Some mem
   | p::tl =>
-      if Store.acc (clk0 p) s != [::true] then None else
       if (Store.acc (en0 p) s == [::false]) || (Store.acc (mask p) s == [::false]) then writes tl m s mem used
+      else if Store.acc (clk0 p) s != [::true] then None
       else let a := Store.acc (addr0 p) s in
         if (Store.acc (en0 p) s == [::true]) && (Store.acc (mask p) s == [::true]) &&
            (to_nat a < depth m) && ~~ (a \in used) then
