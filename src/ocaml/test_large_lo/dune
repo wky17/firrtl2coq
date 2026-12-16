@@ -1,0 +1,7 @@
+(executable
+ (name test_large_lo)
+ (libraries ocaml hifirrtl_lang extraction))
+
+(rule
+ (alias runtest)
+ (action (run ./test_large_lo.exe)))

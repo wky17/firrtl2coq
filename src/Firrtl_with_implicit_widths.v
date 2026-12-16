@@ -559,7 +559,7 @@ Module MakeFirrtl
     | Ushr n => fun b => if (n < size b) then high (size b - n) b else [::msb b]
     | Ucvt =>  fun b =>
                  (match t with
-                  | Fuint w => sext 1 b
+                  | Fuint w => zext 1 b
                   | _ => b
                   end)
     | Uneg => fun b => (match t with
