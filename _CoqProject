@@ -46,3 +46,7 @@ src/LoFormalExecutionFacts.v
 src/LoFormalVerification.v
 
 src/TypeEqualityChecks.v
+
+src/LoFormalResetProtocol.v
+
+src/TestLoFormalResetProtocol.v

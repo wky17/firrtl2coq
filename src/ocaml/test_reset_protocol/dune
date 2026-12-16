@@ -1,0 +1,4 @@
+(rule
+ (alias runtest)
+ (deps test_cli.py default.sha256)
+ (action (run python3 %{dep:test_cli.py} %{exe:../bin/main_lo.exe})))

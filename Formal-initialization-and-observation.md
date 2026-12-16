@@ -109,3 +109,34 @@ definition only, including combinational nodes, assignments, invalid assignments
 and non-root interface synchronization. `NodeIterationChecks` contains a pair of
 24-node instances connected in series: the former definition-only budget of 28
 left the register pending; the instance budget of 57 reaches its concrete value.
+
+## Optional single startup reset protocol
+
+Use the low generator with an explicit top-level reset input:
+
+```sh
+./_build/default/bin/main_lo.exe --formal --startup-reset reset INPUT.lo.fir OUTPUT.v IDMAP.tsv
+```
+
+The selected port must be one top-level `UInt<1>` or `AsyncReset` input. The
+output declares `generated_lo_reset_policy` and uses
+`LoFormalResetProtocol.run_circuit` for `generated_lo_run`. This checks the
+supplied input trace: actual `Cycle 0` is high and every later actual cycle is
+low. It does not add an RTL assumption, rewrite the input sequence, insert a
+cycle, or merge formal `Initial` with actual `Cycle 0`. Empty traces are allowed
+because they contain no actual cycle. Malformed, missing or inconsistent reset
+streams are rejected. The normal circuit runner still validates all other
+inputs and executes the unchanged FIRRTL reset behavior.
+
+Without this option the generator output and unrestricted execution remain
+unchanged. `run_circuit_original` recovers the underlying execution from a
+successful policy-selected run; `startup_reset_samples` and
+`startup_reset_cycle_sample` expose the reset values for proof consumers.
+This is an explicit verification-domain restriction, not a proof of arbitrary
+reset sequences. Register initialization and asynchronous-reset semantics in
+`LoFormalCircuit` are unchanged.
+
+`TestLoFormalResetProtocol.v` covers legal/illegal traces, actual cycle counts,
+empty traces, asynchronous reset, invalid port types and malformed samples.
+The OCaml `test_reset_protocol` runtest checks the actual CLI, unchanged default
+output, explicit policy emission and invalid selections.

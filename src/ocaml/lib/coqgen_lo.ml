@@ -37,7 +37,20 @@ let ground = function
  | _ -> failwith "low FIRRTL requires explicit ground types"
 let rec path = function Eid x -> x | Esubfield(r,f) -> path r ^ "." ^ f
  | _ -> failwith "array reference is not low FIRRTL"
-let emit_file_with_identifiers ?(formal=false) oc (Fcircuit(top,mods)) =
+let emit_file_with_identifiers ?(formal=false) ?startup_reset oc (Fcircuit(top,mods)) =
+ (* Reset is an explicit trace-domain selection, never an RTL assume or an
+    input rewrite. Validate the named top-level input before emitting text. *)
+ (match startup_reset with
+ | None -> ()
+ | Some name ->
+   if not formal then invalid_arg "--startup-reset requires --formal";
+   let ports = match List.find_opt (function FInmod(n,_,_) | FExmod(n,_,_) -> n=top) mods with
+     | Some (FInmod(_,ps,_)) -> ps
+     | _ -> invalid_arg "startup reset requires an internal top module" in
+   let selected = List.filter (function Finput(n,_) | Foutput(n,_) -> n=name) ports in
+   (match selected with
+    | [Finput(_,Gtyp(Fuint 1))] | [Finput(_,Gtyp Fasyncreset)] -> ()
+    | _ -> invalid_arg "startup reset must name one top-level UInt<1> or AsyncReset input"));
  let verification = ref [] in
  let ids = Hashtbl.create 100 in
  let id s = match Hashtbl.find_opt ids s with Some n -> "(" ^ string_of_int n ^ "%num)"
@@ -121,7 +134,13 @@ let emit_file_with_identifiers ?(formal=false) oc (Fcircuit(top,mods)) =
    let assumes = List.filter_map (fun (kind,n) -> if kind="assume" then Some(n ^ " choices phase states") else None) props in
    Printf.fprintf oc "Definition lo_all_assumptions (choices : LoFormalExpr.invalid_choices) (phase : LoFormalExpr.formal_phase) (states : LoCircuit.circuit_state) : Prop := %s.\n"
      (match assumes with []->"True" | _ -> String.concat " /\\ " assumes);
-   output_string oc "Definition generated_lo_run choices := LoFormalCircuit.run_circuit choices generated_lo_circuit.\n";
+   (match startup_reset with
+   | None -> output_string oc "Definition generated_lo_run choices := LoFormalCircuit.run_circuit choices generated_lo_circuit.\n"
+   | Some name ->
+     output_string oc "From firrtl Require Import LoFormalResetProtocol.\n";
+     Printf.fprintf oc "Definition generated_lo_reset_policy : LoFormalResetProtocol.reset_policy := LoFormalResetProtocol.StartupReset %s.\n"
+       (id (top ^ ":" ^ name));
+     output_string oc "Definition generated_lo_run choices := LoFormalResetProtocol.run_circuit generated_lo_reset_policy choices generated_lo_circuit.\n");
    output_string oc "Definition lo_assumptions_along choices inputs : Prop := LoFormalVerification.assumptions_along generated_lo_circuit choices inputs (lo_all_assumptions choices).\n";
    List.iter (fun (kind,n) -> if kind="assert" then
      Printf.fprintf oc "Lemma %s_valid : forall choices inputs result, generated_lo_run choices inputs = Some result -> lo_assumptions_along choices inputs -> %s choices (LoFormalCircuit.observation_phase inputs) (LoCircuit.final_state result).\nAdmitted.\n" n n) props
@@ -137,4 +156,4 @@ let emit_file_with_identifiers ?(formal=false) oc (Fcircuit(top,mods)) =
  Hashtbl.fold (fun name identifier result -> (identifier,name)::result) ids []
  |> List.sort (fun (a,_) (b,_) -> Int.compare a b)
 
-let emit_file ?(formal=false) oc ast = ignore (emit_file_with_identifiers ~formal oc ast)
+let emit_file ?(formal=false) ?startup_reset oc ast = ignore (emit_file_with_identifiers ~formal ?startup_reset oc ast)
